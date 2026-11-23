@@ -198,6 +198,17 @@ async function checkClass(
 		await log("SCHEDULE", `${cls.name}: No changes detected...`);
 		return;
 	}
+
+	const days = buildDiffDays(previous.schedule, scheduleNew);
+	if (!hasScheduleChanges(days)) {
+		await log(
+			"SCHEDULE",
+			`${cls.name}: Hash changed but the schedule diff is empty; skipping...`,
+		);
+		await setState(cls.name, scheduleText, scheduleNew);
+		return;
+	}
+
 	if (new Date().getMonth() == 7) {
 		const image = renderPlainSchedule(scheduleNew, meta);
 
@@ -213,7 +224,6 @@ async function checkClass(
 		return;
 	}
 
-	const days = buildDiffDays(previous.schedule, scheduleNew);
 	const image = renderSchedule(days, meta);
 
 	if (!(await postImage(cls, image))) {
@@ -296,6 +306,29 @@ function diffLessons(oldLesson: Lesson, nextLesson: Lesson): Difference {
 	}
 
 	return { kind: "none" };
+}
+
+function isGroupChanged(group: GroupDifference): boolean {
+	return group.subject || group.room || group.teacher;
+}
+
+function isDifferenceEmpty(diff: Difference): boolean {
+	switch (diff.kind) {
+		case "none":
+			return true;
+		case "all":
+			return !isGroupChanged(diff.all);
+		case "separate":
+			return !isGroupChanged(diff.gr1) && !isGroupChanged(diff.gr2);
+		case "type":
+			return false;
+	}
+}
+
+function hasScheduleChanges(days: LessonDiff[][]): boolean {
+	return days.some((day) =>
+		day.some(({ diff }) => !isDifferenceEmpty(diff)),
+	);
 }
 
 function buildDiffDays(
