@@ -44,6 +44,12 @@ if (rawState && typeof rawState === "object" && !Array.isArray(rawState)) {
 	state = rawState as State;
 }
 
+const listCache: { etag: string | null; links: Map<string, string> } = {
+	etag: null,
+	links: new Map(),
+};
+const scheduleEtags = new Map<string, string | null>();
+
 function requiredEnv(name: string): string {
 	const value = Bun.env[name];
 	if (!value) throw new Error(`Missing required environment variable: ${name}`);
@@ -97,11 +103,16 @@ async function saveState() {
 	await Bun.write("./state.json", JSON.stringify(state));
 }
 
-function schoolFetch(url: string) {
+function schoolFetch(url: string, headers?: Record<string, string>) {
 	return fetch(url, {
 		tls: { rejectUnauthorized: false },
 		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+		headers,
 	});
+}
+
+function conditionalHeaders(etag: string | null): Record<string, string> {
+	return etag ? { "If-None-Match": etag } : {};
 }
 
 async function main() {
@@ -125,8 +136,11 @@ async function main() {
 
 	for (;;) {
 		if (!runOnce) await wait(interval);
-		await log("MAIN", "Trying to check diff");
-		await checkOnce(baseUrl, classes, listUrl);
+		try {
+			await checkOnce(baseUrl, classes, listUrl);
+		} catch (error) {
+			await log("MAIN", `Check failed: ${String(error)}`, "error");
+		}
 		if (runOnce) break;
 	}
 }
@@ -136,30 +150,47 @@ async function checkOnce(
 	classes: ClassConfig[],
 	listUrl: string,
 ) {
-	const listRes = await schoolFetch(listUrl);
-	if (!listRes.ok) {
-		await log(
-			"LIST",
-			`Fetch error: ${listRes.statusText} (${listRes.status})`,
-			"error",
-		);
-		return;
+	const listRes = await schoolFetch(listUrl, conditionalHeaders(listCache.etag));
+	if (listRes.status !== 304) {
+		if (!listRes.ok) {
+			await log(
+				"LIST",
+				`Fetch error: ${listRes.statusText} (${listRes.status})`,
+				"error",
+			);
+			return;
+		}
+
+		const listText = await listRes.text();
+		const listDOM = parse(listText);
+		const links = new Map<string, string>();
+		for (const cls of classes) {
+			const href = listDOM
+				.querySelectorAll("a")
+				.find((value) => value.textContent.trim() === cls.name)
+				?.attributes["href"];
+			if (href) links.set(cls.name, href);
+		}
+		listCache.etag = listRes.headers.get("etag");
+		listCache.links = links;
 	}
 
-	const listText = await listRes.text();
-	const listDOM = parse(listText);
-
 	for (const cls of classes) {
-		const classLink = listDOM
-			.querySelectorAll("a")
-			.find((value) => value.textContent.trim() === cls.name)
-			?.attributes["href"];
+		const classLink = listCache.links.get(cls.name);
 		if (!classLink) {
 			await log("LIST", `${cls.name}: Class not found`, "error");
 			continue;
 		}
 
-		await checkClass(baseUrl, cls, classLink);
+		try {
+			await checkClass(baseUrl, cls, classLink);
+		} catch (error) {
+			await log(
+				"SCHEDULE",
+				`${cls.name}: Check failed: ${String(error)}`,
+				"error",
+			);
+		}
 	}
 }
 
@@ -169,7 +200,11 @@ async function checkClass(
 	classLink: string,
 ) {
 	const scheduleUrl = new URL(classLink, `${baseUrl}/`).href;
-	const scheduleRes = await schoolFetch(scheduleUrl);
+	const scheduleRes = await schoolFetch(
+		scheduleUrl,
+		conditionalHeaders(scheduleEtags.get(scheduleUrl) ?? null),
+	);
+	if (scheduleRes.status === 304) return;
 	if (!scheduleRes.ok) {
 		await log(
 			"SCHEDULE",
@@ -180,6 +215,7 @@ async function checkClass(
 	}
 
 	const scheduleText = await scheduleRes.text();
+	scheduleEtags.set(scheduleUrl, scheduleRes.headers.get("etag"));
 	const scheduleDom = parse(scheduleText);
 	const meta = parseMeta(scheduleDom);
 	const scheduleNew: Lesson[][] = [];
@@ -194,10 +230,7 @@ async function checkClass(
 		await setState(cls.name, scheduleText, scheduleNew);
 		return;
 	}
-	if (previous.hash == hashString(scheduleText)) {
-		await log("SCHEDULE", `${cls.name}: No changes detected...`);
-		return;
-	}
+	if (previous.hash == hashString(scheduleText)) return;
 
 	const days = buildDiffDays(previous.schedule, scheduleNew);
 	if (!hasScheduleChanges(days)) {
