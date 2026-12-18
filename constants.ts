@@ -1,4 +1,4 @@
-export const REQUEST_TIMEOUT_MS = 15_000;
+export const REQUEST_TIMEOUT_MS = 60_000;
 export const MIN_LESSONS = 13;
 
 export const DEFAULT_DAY_NAMES = [

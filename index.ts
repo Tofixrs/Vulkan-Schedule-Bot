@@ -123,10 +123,14 @@ async function main() {
 	const interval = Number(Bun.env.CHECK_INTERVAL_MS ?? 1000 * 60);
 
 	if (!LOG_URL) {
-		console.warn("LOG_URL is not set; logs will only go to the console");
+		console.warn(
+			`${timestamp()} LOG_URL is not set; logs will only go to the console`,
+		);
 	}
 	if (classes.reduce((sum, cls) => sum + cls.webhooks.length, 0) === 0) {
-		console.warn("No webhooks configured; rendered plans will not be posted");
+		console.warn(
+			`${timestamp()} No webhooks configured; rendered plans will not be posted`,
+		);
 	}
 
 	await log(
@@ -139,7 +143,7 @@ async function main() {
 		try {
 			await checkOnce(baseUrl, classes, listUrl);
 		} catch (error) {
-			await log("MAIN", `Check failed: ${String(error)}`, "error");
+			await log("MAIN", `Check failed: ${formatError(error)}`, "error");
 		}
 		if (runOnce) break;
 	}
@@ -187,7 +191,7 @@ async function checkOnce(
 		} catch (error) {
 			await log(
 				"SCHEDULE",
-				`${cls.name}: Check failed: ${String(error)}`,
+				`${cls.name}: Check failed: ${formatError(error)}`,
 				"error",
 			);
 		}
@@ -295,10 +299,13 @@ async function postImage(cls: ClassConfig, image: Buffer): Promise<boolean> {
 	let posted = 0;
 	for (const result of results) {
 		if (result.status === "fulfilled") posted++;
-		else console.error(`Webhook post failed for ${cls.name}:`, result.reason);
+		else
+			console.error(
+				`${timestamp()} Webhook post failed for ${cls.name}: ${formatError(result.reason)}`,
+			);
 	}
 	console.log(
-		`Posted ${cls.name} plan to ${posted}/${cls.webhooks.length} webhook(s)`,
+		`${timestamp()} Posted ${cls.name} plan to ${posted}/${cls.webhooks.length} webhook(s)`,
 	);
 	return posted > 0;
 }
@@ -507,12 +514,30 @@ async function setState(
 
 type LogLevel = "info" | "error";
 
+function timestamp(date = new Date()): string {
+	return `[${date.toISOString()}]`;
+}
+
+function formatError(error: unknown): string {
+	if (error instanceof Error) {
+		return error.stack ?? `${error.name}: ${error.message}`;
+	}
+	return String(error);
+}
+
+const DISCORD_MAX_CONTENT_LENGTH = 2000;
+
+function clampDiscordContent(message: string): string {
+	if (message.length <= DISCORD_MAX_CONTENT_LENGTH) return message;
+	return `${message.slice(0, DISCORD_MAX_CONTENT_LENGTH - 1)}…`;
+}
+
 async function log(
 	header: string,
 	text: string,
 	level: LogLevel = "info",
 ) {
-	const message = `[${header}]: ${text}`;
+	const message = `${timestamp()} [${header}]: ${text}`;
 
 	console.log(message);
 
@@ -526,11 +551,13 @@ async function log(
 			headers: {
 				"content-type": "application/json",
 			},
-			body: JSON.stringify({ content: message }),
+			body: JSON.stringify({ content: clampDiscordContent(message) }),
 			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 		});
 	} catch (error) {
-		console.error("log webhook failed:", error);
+		console.error(
+			`${timestamp()} log webhook failed: ${formatError(error)}`,
+		);
 	}
 }
 
@@ -543,7 +570,7 @@ function wait(time: number) {
 		await main();
 	} catch (error) {
 		const ping = LOG_PING_ID ? `<@${LOG_PING_ID}> ` : "";
-		await log("MAIN", ping + String(error), "error");
+		await log("MAIN", ping + formatError(error), "error");
 		throw error;
 	}
 })();
