@@ -103,12 +103,28 @@ async function saveState() {
 	await Bun.write("./state.json", JSON.stringify(state));
 }
 
-function schoolFetch(url: string, headers?: Record<string, string>) {
-	return fetch(url, {
-		tls: { rejectUnauthorized: false },
-		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-		headers,
-	});
+function requestError(context: string, error: unknown): Error {
+	const timedOut =
+		error instanceof Error &&
+		(error.name === "TimeoutError" || error.name === "AbortError");
+	const reason = timedOut
+		? `timed out after ${REQUEST_TIMEOUT_MS}ms`
+		: error instanceof Error
+			? error.message
+			: String(error);
+	return new Error(`${context}: ${reason}`, { cause: error });
+}
+
+async function schoolFetch(url: string, headers?: Record<string, string>) {
+	try {
+		return await fetch(url, {
+			tls: { rejectUnauthorized: false },
+			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+			headers,
+		});
+	} catch (error) {
+		throw requestError(`Request to ${url} failed`, error);
+	}
 }
 
 function conditionalHeaders(etag: string | null): Record<string, string> {
@@ -282,11 +298,19 @@ async function postImage(cls: ClassConfig, image: Buffer): Promise<boolean> {
 			const body = new FormData();
 			body.append("file", new Blob([new Uint8Array(image)]), "plan.png");
 
-			const res = await fetch(url, {
-				method: "POST",
-				body,
-				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-			});
+			let res: Response;
+			try {
+				res = await fetch(url, {
+					method: "POST",
+					body,
+					signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+				});
+			} catch (error) {
+				throw requestError(
+					`Plan webhook post for ${cls.name} failed`,
+					error,
+				);
+			}
 			if (!res.ok) {
 				throw new Error(
 					`Webhook post failed: ${res.status} ${res.statusText}`,
@@ -556,7 +580,7 @@ async function log(
 		});
 	} catch (error) {
 		console.error(
-			`${timestamp()} log webhook failed: ${formatError(error)}`,
+			`${timestamp()} ${formatError(requestError("Log webhook request failed", error))}`,
 		);
 	}
 }
